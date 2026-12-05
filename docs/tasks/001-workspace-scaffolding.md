@@ -2,8 +2,8 @@
 
 | Campo | Valor |
 |---|---|
-| Status | `todo` |
-| Agente | |
+| Status | `review` |
+| Agente | wheeljoy-agent (001-workspace-scaffolding) |
 | Branch | `agent/001-workspace-scaffolding` |
 | Depende de | — |
 | Estimativa | P |
@@ -68,12 +68,40 @@ verificação local e CI no GitHub Actions rodando os 4 comandos de `AGENTS.md` 
 
 ---
 ## Entrega (preenchida pelo agente)
-**Resumo:**
+**Resumo:** Workspace Cargo criado e compilando (`resolver = "3"`, `members = ["crates/*", "tools/*"]`), com
+lints de workspace (`[workspace.lints.rust]` e `[workspace.lints.clippy]` conforme requisito 1) herdados via
+`[lints] workspace = true` nas três crates, `[workspace.package]` (edition 2024, license MIT, repository,
+rust-version 1.97) e perfil `release` configurado. Crates vazias porém válidas: `wheeljoy-core` (lib,
+`#![forbid(unsafe_code)]` + doc-comment + teste trivial), `wheeljoy-telemetry` (lib, doc-comment + teste
+trivial) e `telemetry-dump` (bin, imprime `telemetry-dump <versão>` e sai com 0; `#![allow(clippy::unwrap_used,
+clippy::expect_used)]` justificado em comentário). Configs: `rust-toolchain.toml` (stable + rustfmt/clippy),
+`rustfmt.toml` (`max_width = 110`), `clippy.toml` (unwrap/expect/panic permitidos em testes), `.gitattributes`
+(`* text=auto eol=lf`, `*.ps1 text eol=crlf`). Verificação local: `scripts/check.ps1` (fmt → clippy → test →
+build, para no primeiro erro, PS 5.1 compatível). CI: `.github/workflows/ci.yml` (windows-latest, dtolnay/
+rust-toolchain@stable com rustfmt+clippy, Swatinem/rust-cache@v2, os 4 comandos). Nenhuma dependência externa.
+
 **Decisões tomadas:**
-**Desvios do escopo/requisitos (e por quê):**
-**Como testar:**
-**Pendências / sugestões de próximas tarefas:**
-**Bloqueios:**
+- `rust-version = "1.97"` — estável local em uso (`rustc 1.97.1`, ≥ 1.85 exigido pela edition 2024).
+- `Cargo.lock` commitado: workspace contém um binário (`telemetry-dump`); lock garante builds reproduzíveis
+  locais/CI. Não é arquivo "autoral" — é artefato gerado do build dentro do escopo.
+- Testes triviais nomeados `crate_compiles` (nível smoke, já que as crates estão vazias por design).
+- `telemetry-dump` usa `env!("CARGO_PKG_VERSION")` para imprimir a versão (sem dependências).
+
+**Desvios do escopo/requisitos (e por quê):** Nenhum fora da lista do Escopo. Únicos arquivos criados/alterados:
+raiz (`Cargo.toml`, `rust-toolchain.toml`, `rustfmt.toml`, `clippy.toml`, `.gitattributes` — sem necessidade de
+acrescentar linhas), `crates/core/**`, `crates/telemetry/**`, `tools/telemetry-dump/**`, `scripts/check.ps1`,
+`.github/workflows/ci.yml` e `Cargo.lock` (gerado, ver decisão acima).
+
+**Como testar:** `powershell -File scripts/check.ps1` → termina com código 0 (verificado; os 4 comandos passam).
+`cargo run -p telemetry-dump` → imprime `telemetry-dump 0.1.0`. Injeção de `unwrap()` em código não-teste de
+`wheeljoy-core` fez `cargo clippy --workspace --all-targets -- -D warnings` falhar com `clippy::unwrap_used`
+(verificado e revertido; clippy exit 101 → após reverter, 0). CI: arquivo válido (ainda sem execução no GitHub).
+
+**Pendências / sugestões de próximas tarefas:** Avaliar no CI um fix do `dtolnay/rust-toolchain@stable` (a action
+não tem `with` para versões mais granulares por padrão — está OK como está). Tarefa 002 deve decidir se
+`workspace.dependencies` recebe `anyhow`/`thiserror` etc. antes de novas crates.
+
+**Bloqueios:** Nenhum.
 
 ---
 ## Revisão (preenchida pelo orquestrador)
