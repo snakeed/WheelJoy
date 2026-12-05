@@ -20,6 +20,8 @@ undocumented_unsafe_blocks = "warn"
 float_cmp = "warn"
 
 [workspace.dependencies]
+thiserror = "2.0.21"
+windows-sys = "0.101.0"
 
 [profile.release]
 lto = "thin"
