@@ -5,9 +5,9 @@ Itens sem arquivo ainda são **backlog** (não especificados).
 
 | ID | Título | Fase | Status | Depende de | Agente |
 |---|---|---|---|---|---|
-| 001 | Scaffolding do workspace Cargo + CI local (fmt/clippy/test) + `.gitignore` | 0 | backlog | — | |
-| 002 | `telemetry`: structs raw do EVO (physics/static/graphics, 2 variantes de pack) + leitura MMF | 0 | backlog | 001 | |
-| 003 | `tools/telemetry-dump`: painel ao vivo + gravação em `recordings/` + validação de layout | 0 | backlog | 002 | |
+| [001](001-workspace-scaffolding.md) | Scaffolding do workspace Cargo + verificação local + CI | 0 | todo | — | |
+| [002](002-telemetry-acevo-raw.md) | `telemetry`: structs raw do EVO (2 variantes de pack nos gráficos) + leitura MMF | 0 | todo | 001 | |
+| [003](003-telemetry-dump.md) | `tools/telemetry-dump`: info/layout/live/record + formato `.wjrec` | 0 | todo | 002 | |
 | 004 | `core`: port de `AGALib` (SmoothTowards, clampEased, …) + gerador de fixtures Lua | 2 | backlog | 001 | |
 | 005 | `input`: leitura de gamepad via SDL3 (Xbox/DualSense/DS4) | 1 | backlog | 001 | |
 | 006 | `output`: `VirtualDevice` + vJoy (FFI) + ViGEm X360 | 1 | backlog | 001 | |
