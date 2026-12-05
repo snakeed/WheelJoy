@@ -6,14 +6,9 @@
 //! `unsafe` allowed here per `AGENTS.md` §4) and the `replay/` module. The
 //! shared-memory structs and mapping are specified in `docs/tasks/002-*.md`.
 //!
-//! This crate currently only carries the crate-level contract; the trait and
-//! `VehicleState` arrive with task 002.
+//! This crate currently carries the raw AC EVO shared-memory mirror (`acevo::raw`), the
+//! `char[N]` decoding helper (`acevo::text`) and the read-only mapping reader
+//! (`acevo::shm`, Windows only). The normalized `VehicleState` and the `TelemetrySource`
+//! trait arrive with a later task.
 
-/// Placeholder version check so the crate has a trivial unit test.
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn crate_compiles() {
-        assert_eq!(2 + 2, 4);
-    }
-}
+pub mod acevo;
