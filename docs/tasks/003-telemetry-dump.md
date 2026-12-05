@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | `todo` |
+| Status | `review` |
 | Agente | |
 | Branch | `agent/003-telemetry-dump` |
 | Depende de | 002 |
@@ -70,12 +70,12 @@ com writer **e reader** dentro de `wheeljoy-telemetry`.
    continua tentando a cada 1 s nos modos `live`/`record`.
 
 ## Critérios de aceite
-- [ ] Teste de round-trip do formato (escreve N registros sintéticos, lê de volta, compara) e de rejeição de magic inválido.
-- [ ] Teste unitário da estimativa de ângulo das rodas com vetores sintéticos (0°, +10°, −10°, carro com heading
+- [x] Teste de round-trip do formato (escreve N registros sintéticos, lê de volta, compara) e de rejeição de magic inválido.
+- [x] Teste unitário da estimativa de ângulo das rodas com vetores sintéticos (0°, +10°, −10°, carro com heading
       arbitrário) — a função deve ficar numa função pura testável.
-- [ ] Sem o jogo: todos os subcomandos saem/esperam com mensagem amigável, sem panic.
-- [ ] `scripts/check.ps1` passa.
-- [ ] Na Entrega, incluir o **roteiro de teste manual** abaixo revisado, se algo mudou.
+- [x] Sem o jogo: todos os subcomandos saem/esperam com mensagem amigável, sem panic.
+- [x] `scripts/check.ps1` passa.
+- [x] Na Entrega, incluir o **roteiro de teste manual** abaixo revisado, se algo mudou.
 
 ## Roteiro de teste manual (para o usuário, com o jogo)
 1. Abrir uma sessão de treino no AC EVO, carro de rua qualquer, no box.
@@ -96,11 +96,75 @@ com writer **e reader** dentro de `wheeljoy-telemetry`.
 ---
 ## Entrega (preenchida pelo agente)
 **Resumo:**
+Formato `.wjrec` implementado em `crates/telemetry/src/recording.rs` (doc-comment documenta o formato;
+cabeçalho de 30 bytes little-endian com offset fixado por teste; `RecordingWriter` com `BufWriter` de
+1 MiB + helpers tipados `write_physics`/`write_static`/`write_graphics`; `RecordingReader` iterator com
+validação de magic/versão, limite de 16 MiB por registro e latch `done` contra loops; 7 testes
+incluindo round-trip e rejeição de magic/versão). Ferramenta reescrita: clap CLI com `info` (página
+static + status/car_model nas duas variantes de gráficos), `layout` (tabela de heurísticas
+natural/packed4 + recomendação ou "inconclusivo"), `live` (painel crossterm ~10 Hz com taxas medidas,
+dados de roda [FL FR RL RR], derivadas "est." e Ctrl+C restaurando terminal), `record` (~1 kHz com
+sleep híbrido de deadline absoluta; grava physics/graphics por novo `packet_id` + static no início;
+resumo de detectados vs gravados vs gaps). Estimativa de ângulo das rodas em
+`tools/telemetry-dump/src/estimate.rs` (função pura `front_wheel_angle_deg` + `vectors_are_horizontal`,
+8 testes).
+
 **Decisões tomadas:**
+- `graphics_size` do cabeçalho serve de discriminador de variante (4904 natural / 4900 packed4).
+- Sleep 1 kHz: deadline absoluta com janela de spin de 300 µs (medido ~1010 µs mediano; janela de 2 ms
+  giraria 100 % de CPU). `timeBeginPeriod` requer `winmm` (windows-sys), fora da lista de deps da
+  ferramenta — raciocínio documentado no comentário do código.
+- Detecção de jogo fechado: os mapeamentos não sinalizam desaparecimento após abertos, então
+  `live`/`record` reabrem `AcEvoShm` a cada 1 s; `live` volta para a mensagem de retry, `record` sai
+  limpo após 2 `NotRunning` consecutivos (ainda respeitando `--duration` e imprimindo o resumo).
+- `--duration` limita tanto a fase de retry quanto a própria gravação (sem o jogo, sai em ~2 s).
+- Tela alternativa só é aberta depois que os mapeamentos abrem; mensagens de retry ficam visíveis.
+- Painel limpa da linha do cursor para baixo e pula avisos condicionais com espaços, mantendo o número
+  de linhas estável entre frames (sem resíduos e sem scroll).
+- `MAX_RECORD_LEN = 16 MiB` protege o reader de `len` corrompido.
+
 **Desvios do escopo/requisitos (e por quê):**
+- `--graphics-layout` também disponível no `record` (o requisito só pedia em `live`); default `natural`.
+- `Cargo.lock` atualizado (mecânico, incluído no commit).
+- Nenhuma alteração fora do escopo; `crates/telemetry/src/acevo/**` intocado (verificado por git status).
+
 **Como testar:**
+- `powershell -File scripts/check.ps1` → exit 0 (evidência: "All checks passed.").
+- `cargo test --workspace` → telemetry_dump 13 passed, core 1 passed, telemetry 17 passed + 1 ignored.
+- Sem o jogo: `cargo run -p telemetry-dump -- info`, `-- layout` → mensagem amigável e exit 0;
+  `-- record tmp.wjrec --duration 2` → retry ~2 s, "nada foi gravado", exit 0, nenhum arquivo criado.
+- Com o jogo: roteiro revisado abaixo.
+- Com o jogo, teste `#[ignore]` da 002 continua: `cargo test -p wheeljoy-telemetry -- --ignored --nocapture`.
+
 **Pendências / sugestões de próximas tarefas:**
+- Preencher em `docs/acevo_shared_memory_layout.md` (linha 19) o resultado do `layout` após o teste manual.
+- Seguir o roteiro de teste manual e colar saídas em "Resultados no jogo".
+- Trait POD selado (unsafe trait implementado só pelas páginas) para tornar `write_page`/byte-view
+  à prova de `repr(Rust)` com padding.
+- Thread de escrita dedicada (+ canal) para eliminar o stall do flush de 1 MiB no loop de 1 kHz
+  (pacotes perdidos hoje são contados como gaps, mas nunca perdidos silenciosamente).
+- ADR curto sobre a API da 002 não sinalizar "mapping desapareceu" pós-open (ferramenta compensa
+  reabrindo a cada 1 s).
+- `TyreState.tyre_compound_front` duplicado por roda: a heurística de compound depende da variante
+  estar correta; considerar expor só na camada normalizada.
+- Reader futuro (replay) deve validar `data.len()` contra os tamanhos do cabeçalho e tipos de registro
+  conhecidos.
+
 **Bloqueios:**
+Nenhum. Observação de processo: `main` ainda não continha as tarefas 001/002 na criação do branch;
+por decisão do usuário, o branch foi criado a partir de `agent/002-telemetry-acevo-raw`.
+
+**Roteiro de teste manual (revisado — invocações corrigidas e flags reais):**
+1. Abrir uma sessão de treino no AC EVO, carro de rua qualquer, no box.
+2. `cargo run -p telemetry-dump -- info` e `cargo run -p telemetry-dump -- layout` → copiar as saídas.
+3. `cargo run -p telemetry-dump -- live`: parado, girar o analógico todo para a esquerda e direita →
+   anotar `steer_angle`, `steering_percent`, `steer_degrees` e o "est. ângulo das rodas" em cada extremo.
+4. Ainda em `live`, fazer uma curva longa de raio constante aumentando a velocidade até sair de frente →
+   observar `wheel_slip`, `tyre_xx.slip`, `slip_angle` e a razão de saturação no momento em que o carro "lava".
+5. `cargo run -p telemetry-dump -- record recordings/volta1.wjrec` durante 1 volta completa normal;
+   Ctrl+C encerra — anotar o resumo final (pacotes physics/graphics detectados vs gravados, gaps).
+6. Colar todas as saídas na tarefa (seção Entrega → "Resultados no jogo").
+
 **Resultados no jogo:** (preenchido após o teste manual do usuário)
 
 ---
