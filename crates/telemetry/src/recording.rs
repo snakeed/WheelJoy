@@ -34,10 +34,9 @@
 //! The writer serialises pages as their in-memory byte image on purpose: the recording must not
 //! depend on the game's fields being re-transcribed, only on the raw layer matching the game.
 
-use core::mem::size_of;
 use std::io::{self, BufWriter, Read, Write};
 
-use crate::acevo::{GraphicsPageNatural, PhysicsPage, StaticPage};
+use crate::acevo::PhysicsPage;
 
 /// Magic at the start of every recording: `WJREC` followed by a NUL byte.
 pub const MAGIC: [u8; 6] = *b"WJREC\0";
@@ -161,39 +160,28 @@ impl<W: Write> RecordingWriter<W> {
     }
 
     /// Writes a physics-page snapshot (record type [`RECORD_TYPE_PHYSICS`]).
+    ///
+    /// A typed page is accepted here only because the physics page has no padding
+    /// ([`PhysicsPage::as_bytes`]).
     pub fn write_physics(&mut self, page: &PhysicsPage, ns_since_start: u64) -> Result<(), RecordingError> {
-        self.write_page(RECORD_TYPE_PHYSICS, ns_since_start, page)
+        self.write_record(RECORD_TYPE_PHYSICS, ns_since_start, page.as_bytes())
     }
 
     /// Writes a static-page snapshot (record type [`RECORD_TYPE_STATIC`]).
-    pub fn write_static(&mut self, page: &StaticPage, ns_since_start: u64) -> Result<(), RecordingError> {
-        self.write_page(RECORD_TYPE_STATIC, ns_since_start, page)
+    ///
+    /// `bytes` must be copied straight from the mapping (`AcEvoShm::statics_bytes_into`): the
+    /// static page has padding, so the byte image of a typed `StaticPage` is not fully initialised.
+    pub fn write_static(&mut self, bytes: &[u8], ns_since_start: u64) -> Result<(), RecordingError> {
+        self.write_record(RECORD_TYPE_STATIC, ns_since_start, bytes)
     }
 
-    /// Writes a natural-alignment graphics-page snapshot.
+    /// Writes a graphics-page snapshot (record type [`RECORD_TYPE_GRAPHICS`]).
     ///
-    /// The `packed(4)` variant is written through [`Self::write_page`] with
-    /// [`RECORD_TYPE_GRAPHICS`], because holding a reference to that struct is only legal for the
-    /// whole value, not for its fields.
-    pub fn write_graphics(
-        &mut self,
-        page: &GraphicsPageNatural,
-        ns_since_start: u64,
-    ) -> Result<(), RecordingError> {
-        self.write_page(RECORD_TYPE_GRAPHICS, ns_since_start, page)
-    }
-
-    /// Writes the byte image of any plain-old-data page under `record_type`.
-    ///
-    /// The caller is responsible for keeping `record_type` consistent with the header's
-    /// `graphics_size`.
-    pub fn write_page<T: Copy>(
-        &mut self,
-        record_type: u8,
-        ns_since_start: u64,
-        page: &T,
-    ) -> Result<(), RecordingError> {
-        self.write_record(record_type, ns_since_start, page_bytes(page))
+    /// `bytes` must be copied straight from the mapping (`GraphicsPage::read_bytes_into_consistent`)
+    /// and be `graphics_size` bytes long (the header value), for the same padding reason as
+    /// [`Self::write_static`].
+    pub fn write_graphics(&mut self, bytes: &[u8], ns_since_start: u64) -> Result<(), RecordingError> {
+        self.write_record(RECORD_TYPE_GRAPHICS, ns_since_start, bytes)
     }
 
     /// Flushes the buffer and returns how many records were written.
@@ -206,22 +194,6 @@ impl<W: Write> RecordingWriter<W> {
     pub fn records_written(&self) -> u64 {
         self.records_written
     }
-}
-
-/// Views a plain-old-data value as its byte image.
-///
-/// # Safety
-///
-/// This is sound for the types it is used with — the `#[repr(C)]` shared-memory pages — because
-/// every byte, padding included, is initialised: the values come either from
-/// `read_unaligned` of the game's mapped page or from a zeroed aggregate. The returned slice
-/// borrows the value read-only; `T: Copy` guarantees no destructor can observe the duplicate.
-fn page_bytes<T: Copy>(page: &T) -> &[u8] {
-    // SAFETY: see the function contract: `T` is a plain-old-data mirror whose bytes (padding
-    // included) are all initialised, `size_of::<T>()` bytes are in bounds of the value, and
-    // `u8` requires no alignment beyond 1. The slice is read-only and lives no longer than
-    // `page`.
-    unsafe { core::slice::from_raw_parts((page as *const T).cast::<u8>(), size_of::<T>()) }
 }
 
 /// Reads `.wjrec` records as an iterator.
@@ -334,6 +306,7 @@ fn read_array<const N: usize, R: Read>(inner: &mut R) -> io::Result<[u8; N]> {
 
 #[cfg(test)]
 mod tests {
+    use core::mem::size_of;
     use std::io::Cursor;
 
     use super::*;
@@ -453,18 +426,19 @@ mod tests {
         let mut page: PhysicsPage = unsafe { core::mem::zeroed() };
         page.packet_id = 7;
         page.speed_kmh = 12.5;
+        let graphics_bytes = vec![0x5A_u8; 4904];
+        let static_bytes = vec![0xA5_u8; 208];
 
         let mut sink = Vec::new();
         {
             let mut writer =
                 RecordingWriter::new(&mut sink, 0, 800, 4904, 208).expect("write the header into a Vec");
+            writer
+                .write_static(&static_bytes, 41)
+                .expect("write the static page");
             writer.write_physics(&page, 42).expect("write the physics page");
             writer
-                .write_graphics(
-                    // SAFETY: `GraphicsPageNatural` is the same kind of plain-old-data mirror.
-                    &unsafe { core::mem::zeroed() },
-                    43,
-                )
+                .write_graphics(&graphics_bytes, 43)
                 .expect("write the graphics page");
             writer.finish().expect("flush the recording");
         }
@@ -473,18 +447,31 @@ mod tests {
             .expect("read the written header")
             .collect::<io::Result<Vec<_>>>()
             .expect("read all records back");
-        assert_eq!(records.len(), 2);
+        assert_eq!(records.len(), 3);
+        let statics = records.remove(0);
+        assert_eq!(statics.record_type, RECORD_TYPE_STATIC);
+        assert_eq!(statics.data, static_bytes);
         let physics = records.remove(0);
         assert_eq!(physics.record_type, RECORD_TYPE_PHYSICS);
         assert_eq!(physics.ns_since_start, 42);
         assert_eq!(physics.data.len(), size_of::<PhysicsPage>());
         assert_eq!(
-            i32::from_le_bytes([physics.data[0], physics.data[1], physics.data[2], physics.data[3],]),
+            i32::from_le_bytes([physics.data[0], physics.data[1], physics.data[2], physics.data[3]]),
             7
+        );
+        assert_eq!(
+            f32::from_le_bytes([
+                physics.data[28],
+                physics.data[29],
+                physics.data[30],
+                physics.data[31]
+            ])
+            .to_bits(),
+            12.5_f32.to_bits()
         );
         let graphics = records.remove(0);
         assert_eq!(graphics.record_type, RECORD_TYPE_GRAPHICS);
-        assert_eq!(graphics.data.len(), size_of::<GraphicsPageNatural>());
+        assert_eq!(graphics.data, graphics_bytes);
     }
 
     #[test]

@@ -16,6 +16,6 @@ Itens sem arquivo ainda são **backlog** (não especificados).
 | 009 | `telemetry`: `VehicleState` normalizado + adaptador EVO (ângulo real das rodas via `tyreContactHeading`) | 2 | backlog | 003 | |
 | 010 | Learner de slip-alvo sem `ndSlip` (via `fy` × `slipAngle`) + validação com replays | 2 | backlog | 008, 009 | |
 | 011 | UI egui + perfis TOML (global/por carro) | 3 | backlog | 007, 008 | |
-| [012](012-telemetry-soundness-fixes.md) | Soundness da telemetria (`RawPage` selado, gravação sem padding, detecção de stall) | 0 | todo | 002, 003 | |
+| [012](012-telemetry-soundness-fixes.md) | Soundness da telemetria (`RawPage` selado, gravação sem padding, detecção de stall) | 0 | done | 002, 003 | Claude Code |
 
 Status: `backlog` → `todo` → `in-progress` → `review` → `done` (ou `blocked`).

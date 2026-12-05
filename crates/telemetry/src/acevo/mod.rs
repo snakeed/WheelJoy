@@ -17,5 +17,5 @@ pub mod text;
 
 pub use raw::{
     AssistsState, DamageState, Electronics, GraphicsPageNatural, GraphicsPagePacked4, GraphicsView,
-    Instrumentation, PhysicsPage, PitInfo, SessionState, StaticPage, TimingState, TyreState,
+    Instrumentation, PhysicsPage, PitInfo, RawPage, SessionState, StaticPage, TimingState, TyreState,
 };

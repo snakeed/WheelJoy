@@ -1082,6 +1082,60 @@ impl GraphicsView for GraphicsPagePacked4 {
     }
 }
 
+mod sealed {
+    /// Prevents types outside this module from implementing [`super::RawPage`].
+    pub trait Sealed {}
+}
+
+/// A plain-old-data mirror that may be bit-copied straight out of the game's memory.
+///
+/// Sealed: only the raw page structs of this module and `u8` implement it, so the safe
+/// `ShmPage::<T>::read` cannot be instantiated with a type such as `bool` or a reference, for which
+/// arbitrary bytes would be an invalid value.
+///
+/// # Safety
+///
+/// Every bit pattern of `size_of::<Self>()` bytes must be a valid value of `Self`: the type may
+/// only contain integers, floats and arrays / `repr(C)` aggregates of them (C `bool`s are mirrored
+/// as `u8` for this reason).
+pub unsafe trait RawPage: Copy + sealed::Sealed {}
+
+macro_rules! impl_raw_page {
+    ($($page:ty),* $(,)?) => {$(
+        impl sealed::Sealed for $page {}
+        // SAFETY: the type is a `repr(C)` mirror made only of integers, floats and arrays /
+        // aggregates of them (see the struct definitions above), so any bit pattern is valid.
+        unsafe impl RawPage for $page {}
+    )*};
+}
+
+impl_raw_page!(
+    u8,
+    PhysicsPage,
+    StaticPage,
+    GraphicsPageNatural,
+    GraphicsPagePacked4
+);
+
+impl PhysicsPage {
+    /// The page's byte image, in the game's layout.
+    ///
+    /// Only offered for the physics page because it has **no padding**: its 200 members are all
+    /// 4-byte `i32`/`f32` scalars or arrays of them, and `size_of` is exactly `200 * 4` (asserted
+    /// below), so every byte of a `PhysicsPage` value is an initialised field byte. Pages with
+    /// padding (`StaticPage`, `GraphicsPageNatural`) must be copied as bytes straight from the
+    /// mapping instead (`ShmPage::read_bytes_into`).
+    pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `PhysicsPage` has no padding (see above and the size assertion), so all
+        // `size_of::<Self>()` bytes behind `self` are initialised; `u8` has alignment 1 and the
+        // slice borrows `self` immutably for its whole lifetime.
+        unsafe { core::slice::from_raw_parts((self as *const Self).cast::<u8>(), size_of::<Self>()) }
+    }
+}
+
+// 200 four-byte members and no padding: `as_bytes` relies on this.
+const _: () = assert!(size_of::<PhysicsPage>() == 200 * 4);
+
 /// Pages that carry a monotonically incrementing `packet_id` used to detect torn reads.
 ///
 /// Implementors must place `packet_id` as their **first** field: the consistency loop reads the

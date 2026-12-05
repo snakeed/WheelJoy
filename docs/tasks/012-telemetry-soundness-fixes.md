@@ -2,9 +2,9 @@
 
 | Campo | Valor |
 |---|---|
-| Status | `todo` |
-| Agente | |
-| Branch | `agent/012-telemetry-soundness-fixes` |
+| Status | `done` |
+| Agente | Claude Code (orquestrador, a pedido do usuário) |
+| Branch | `fix/012-telemetry-soundness` |
 | Depende de | 002, 003 |
 | Estimativa | P |
 
@@ -54,22 +54,36 @@ Eliminar UB alcançável a partir da API pública e fazer `live`/`record` detect
    - Remover o probe por `open()` e o comentário que afirma que ele funciona.
 
 ## Critérios de aceite
-- [ ] `ShmPage::<bool>::open(...)` não compila (adicione um teste `compile_fail` em doc-comment).
-- [ ] Nenhuma função safe pública expõe bytes de um valor tipado com padding.
-- [ ] Testes do `recording` atualizados e passando; formato `.wjrec` inalterado (mesmo teste de offsets do cabeçalho).
-- [ ] Teste unitário da lógica de stall (função pura: instantes do último pacote → estado).
-- [ ] `scripts/check.ps1` passa.
+- [x] `ShmPage::<bool>::open(...)` não compila (adicione um teste `compile_fail` em doc-comment).
+- [x] Nenhuma função safe pública expõe bytes de um valor tipado com padding.
+- [x] Testes do `recording` atualizados e passando; formato `.wjrec` inalterado (mesmo teste de offsets do cabeçalho).
+- [x] Teste unitário da lógica de stall (função pura: instantes do último pacote → estado).
+- [x] `scripts/check.ps1` passa.
 
 ---
 ## Entrega (preenchida pelo agente)
-**Resumo:**
-**Decisões tomadas:**
-**Desvios do escopo/requisitos (e por quê):**
-**Como testar:**
-**Pendências / sugestões de próximas tarefas:**
-**Bloqueios:**
+**Resumo:** feita diretamente pelo orquestrador.
+1. `raw.rs`: `pub unsafe trait RawPage` selado, implementado só para `u8`, `PhysicsPage`, `StaticPage` e as duas
+   variantes de gráficos; `ShmPage<T: RawPage>`. Doctest `compile_fail,E0277` com `ShmPage::<bool>` + doctest
+   positivo com `u8`.
+2. `PhysicsPage::as_bytes()` (sem padding: 200 membros de 4 bytes, `size_of == 200 * 4` asserido).
+   `ShmPage::read_bytes_into` e `GraphicsPage::read_bytes_into_consistent` copiam bytes direto do mapeamento;
+   `AcEvoShm::statics_bytes_into`. `RecordingWriter`: removidos `write_page`/`page_bytes`; `write_static` e
+   `write_graphics` recebem `&[u8]`; `write_physics` continua tipado (sem padding). Formato `.wjrec` inalterado.
+3. `telemetry-dump`: probe por `open()` removido; `StallMonitor` (função pura testada). `live` mostra
+   "AVISO: sem pacotes novos há X s" após 2 s; `record` encerra após 30 s sem pacotes novos, com mensagem.
+   Buffers de bytes da gravação alocados uma vez, fora do loop.
+**Decisões tomadas:** `live` não sai mais quando o jogo fecha (o aviso de stall aparece no painel; um jogo reaberto
+reutiliza os mesmos objetos nomeados, que este processo mantém vivos). Pausas ≥ 30 s também encerram o `record`.
+**Desvios do escopo/requisitos (e por quê):** `render_panel` passou a receber `PanelHealth` (clippy
+`too_many_arguments`).
+**Como testar:** `powershell -File scripts/check.ps1` (31 testes + 2 doctests). No jogo: `record`, fechar o jogo e
+confirmar que a gravação termina sozinha em ~30 s; `live` com o jogo pausado mostra o aviso.
+**Pendências / sugestões de próximas tarefas:** gravação em thread dedicada (sugestão da revisão da 003) quando o
+loop de 500 Hz existir.
+**Bloqueios:** nenhum.
 
 ---
 ## Revisão (preenchida pelo orquestrador)
-**Resultado:**
-**Comentários:**
+**Resultado:** n/a (implementado pelo orquestrador)
+**Comentários:** —

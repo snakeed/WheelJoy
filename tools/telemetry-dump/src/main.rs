@@ -9,7 +9,9 @@
 //! * `record` — writes a `.wjrec` file from the `wheeljoy-telemetry` recording format.
 //!
 //! All subcommands survive a closed game: they print a friendly message and (for `live`/`record`)
-//! retry opening the mappings every second.
+//! retry opening the mappings every second. Once open, a closed or paused game is detected by the
+//! `packet_id` counters no longer changing (see [`StallMonitor`]); re-opening the mapping cannot be
+//! used for that, because this process's own handles keep the named mappings alive.
 
 mod estimate;
 
@@ -28,7 +30,7 @@ use wheeljoy_telemetry::acevo::text::c_str;
 use wheeljoy_telemetry::acevo::{
     GraphicsPageNatural, GraphicsPagePacked4, GraphicsView, PhysicsPage, TyreState,
 };
-use wheeljoy_telemetry::recording::{RECORD_TYPE_GRAPHICS, RecordingWriter};
+use wheeljoy_telemetry::recording::RecordingWriter;
 
 /// Message printed whenever the game is closed or still in the setup screen.
 const NOT_RUNNING_MSG: &str = concat!(
@@ -597,28 +599,20 @@ fn wheel_values(values: [f32; 4], precision: usize) -> String {
 fn cmd_live(layout: GraphicsLayout, hz: u32) -> Result<()> {
     let stop = install_stop_flag()?;
     let panel_hz = hz.clamp(1, 60);
-    loop {
-        // Open before switching to the alternate screen so the retry messages stay visible.
-        let Some(shm) = open_or_wait(&stop, None)? else {
-            return Ok(());
-        };
-        let mut terminal = TerminalGuard::enter()?;
-        let game_gone = run_live_panel(&shm, layout, panel_hz, &stop)?;
-        terminal.restore();
-
-        if !game_gone {
-            return Ok(());
-        }
-        println!("{NOT_RUNNING_MSG}");
-        println!("tentando reabrir em 1 s (Ctrl+C para sair)...");
-        if interrupted(&stop, Duration::from_secs(1), None) {
-            return Ok(());
-        }
-    }
+    // Open before switching to the alternate screen so the retry messages stay visible.
+    let Some(shm) = open_or_wait(&stop, None)? else {
+        return Ok(());
+    };
+    let mut terminal = TerminalGuard::enter()?;
+    // A closed or paused game shows up as a stall warning inside the panel: the mapping this
+    // process holds stays valid, and a restarted game reopens the same named objects.
+    let result = run_live_panel(&shm, layout, panel_hz, &stop);
+    terminal.restore();
+    result
 }
 
-/// Runs the panel until Ctrl+C (returns `Ok(false)`) or the game disappears (`Ok(true)`).
-fn run_live_panel(shm: &AcEvoShm, layout: GraphicsLayout, panel_hz: u32, stop: &AtomicBool) -> Result<bool> {
+/// Runs the panel until Ctrl+C.
+fn run_live_panel(shm: &AcEvoShm, layout: GraphicsLayout, panel_hz: u32, stop: &AtomicBool) -> Result<()> {
     let panel_period = Duration::from_secs_f64(1.0 / f64::from(panel_hz));
 
     let mut last_physics_id: Option<i32> = None;
@@ -632,28 +626,13 @@ fn run_live_panel(shm: &AcEvoShm, layout: GraphicsLayout, panel_hz: u32, stop: &
     let mut bucket_start = Instant::now();
     let mut next_sample = Instant::now();
     let mut next_panel = Instant::now() + panel_period;
-    let mut next_probe = Instant::now() + GAME_PROBE_INTERVAL;
-    let mut probe_failures = 0u32;
+    let mut stall = StallMonitor::new(Instant::now());
 
     let stdout = io::stdout();
     let mut out = stdout.lock();
 
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        if now >= next_probe {
-            next_probe = now + GAME_PROBE_INTERVAL;
-            match AcEvoShm::open() {
-                Ok(_) => probe_failures = 0,
-                Err(ShmError::NotRunning) => {
-                    probe_failures += 1;
-                    if probe_failures >= GAME_PROBE_FAILURES {
-                        return Ok(true);
-                    }
-                }
-                Err(error) => return Err(error).context("probing the AC EVO shared memory"),
-            }
-        }
-
         if now >= next_sample {
             next_sample += SAMPLE_PERIOD;
             if next_sample < now {
@@ -665,12 +644,14 @@ fn run_live_panel(shm: &AcEvoShm, layout: GraphicsLayout, panel_hz: u32, stop: &
             if last_physics_id != Some(physics.packet_id) {
                 last_physics_id = Some(physics.packet_id);
                 physics_seen += 1;
+                stall.progress(now);
                 latest_physics = Some(physics);
             }
             let graphics_id = shm.graphics().packet_id();
             if last_graphics_id != Some(graphics_id) {
                 last_graphics_id = Some(graphics_id);
                 graphics_seen += 1;
+                stall.progress(now);
                 latest_graphics = Some(read_graphics_live(shm, layout));
             }
         }
@@ -700,8 +681,11 @@ fn run_live_panel(shm: &AcEvoShm, layout: GraphicsLayout, panel_hz: u32, stop: &
                 &mut out,
                 layout,
                 panel_hz,
-                physics_hz,
-                graphics_hz,
+                PanelHealth {
+                    physics_hz,
+                    graphics_hz,
+                    stalled_for: stall.stalled_for(now),
+                },
                 latest_physics.as_ref(),
                 latest_graphics.as_ref(),
             )
@@ -712,7 +696,18 @@ fn run_live_panel(shm: &AcEvoShm, layout: GraphicsLayout, panel_hz: u32, stop: &
         sleep_until(next_sample.min(next_panel));
     }
 
-    Ok(false)
+    Ok(())
+}
+
+/// Update rates and stall time shown at the top of the live panel.
+#[derive(Debug, Clone, Copy)]
+struct PanelHealth {
+    /// New physics packets per second.
+    physics_hz: f64,
+    /// New graphics packets per second.
+    graphics_hz: f64,
+    /// Time since either page last produced a new packet.
+    stalled_for: Duration,
 }
 
 /// Draws the whole panel with one fixed row per value.
@@ -720,8 +715,7 @@ fn render_panel(
     out: &mut impl Write,
     layout: GraphicsLayout,
     panel_hz: u32,
-    physics_hz: f64,
-    graphics_hz: f64,
+    health: PanelHealth,
     physics: Option<&PhysicsPage>,
     graphics: Option<&GraphicsLive>,
 ) -> io::Result<()> {
@@ -742,7 +736,20 @@ fn render_panel(
         ),
         None => ln!("graphics: aguardando dados…"),
     }
+    let PanelHealth {
+        physics_hz,
+        graphics_hz,
+        stalled_for,
+    } = health;
     ln!("taxa: physics {physics_hz:6.1} Hz | graphics {graphics_hz:6.1} Hz (medida em 1 kHz)");
+    if stalled_for >= LIVE_STALL_WARNING {
+        ln!(
+            "AVISO: sem pacotes novos há {:.0} s (jogo fechado, fora de sessão ou pausado)",
+            stalled_for.as_secs_f64()
+        );
+    } else {
+        ln!("");
+    }
 
     match physics {
         Some(physics) => {
@@ -927,15 +934,42 @@ impl PacketStats {
     }
 }
 
-/// How often the recorder checks that the game's mappings still exist.
-///
-/// The view this process holds stays readable after the game closes, so the only reliable signal
-/// that the session is over is a fresh open attempt failing.
-const GAME_PROBE_INTERVAL: Duration = Duration::from_secs(1);
+/// Without new packets for this long, `live` shows a "no new data" warning.
+const LIVE_STALL_WARNING: Duration = Duration::from_secs(2);
 
-/// Consecutive failed probes required before declaring the game gone (avoids a transient failure
-/// ending a long recording).
-const GAME_PROBE_FAILURES: u32 = 2;
+/// Without new packets for this long, `record` ends the recording (game closed, or paused too long).
+const RECORD_STALL_LIMIT: Duration = Duration::from_secs(30);
+
+/// Tracks when either page last produced a new `packet_id`.
+///
+/// This is the only reliable "game stopped" signal: the named mappings stay alive while this
+/// process holds handles to them, so re-opening them keeps succeeding after the game exits.
+#[derive(Debug, Clone, Copy)]
+struct StallMonitor {
+    /// Instant of the most recent new packet (or of the monitor's creation).
+    last_progress: Instant,
+}
+
+impl StallMonitor {
+    fn new(now: Instant) -> Self {
+        Self { last_progress: now }
+    }
+
+    /// Records that a new packet was seen at `now`.
+    fn progress(&mut self, now: Instant) {
+        self.last_progress = now;
+    }
+
+    /// How long no new packet has been seen, as of `now`.
+    fn stalled_for(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.last_progress)
+    }
+
+    /// `true` once no new packet has been seen for at least `limit`.
+    fn is_stalled(&self, now: Instant, limit: Duration) -> bool {
+        self.stalled_for(now) >= limit
+    }
+}
 
 fn cmd_record(file: &Path, duration_secs: Option<f64>, layout: GraphicsLayout) -> Result<()> {
     let duration = parse_duration(duration_secs)?;
@@ -971,16 +1005,20 @@ fn cmd_record(file: &Path, duration_secs: Option<f64>, layout: GraphicsLayout) -
     let record_start = Instant::now();
     // `--duration` bounds the recording itself once the game is open.
     let deadline = duration.map(|duration| record_start + duration);
-    let statics = shm.statics();
+
+    // Pages with padding are recorded from bytes copied straight out of the mapping (never from
+    // the byte image of a typed copy). Buffers are allocated once, outside the sampling loop.
+    let mut static_bytes = vec![0u8; core::mem::size_of::<wheeljoy_telemetry::acevo::StaticPage>()];
+    let copied = shm.statics_bytes_into(&mut static_bytes);
     writer
-        .write_static(&statics, nanos_since(record_start))
+        .write_static(&static_bytes[..copied], nanos_since(record_start))
         .context("writing the static page")?;
+    let mut graphics_bytes = vec![0u8; graphics_size as usize];
 
     let mut physics_stats = PacketStats::default();
     let mut graphics_stats = PacketStats::default();
     let mut next_tick = Instant::now();
-    let mut next_probe = Instant::now() + GAME_PROBE_INTERVAL;
-    let mut probe_failures = 0u32;
+    let mut stall = StallMonitor::new(record_start);
     let mut game_gone = false;
 
     while !stop.load(Ordering::Relaxed) {
@@ -989,25 +1027,14 @@ fn cmd_record(file: &Path, duration_secs: Option<f64>, layout: GraphicsLayout) -
             break;
         }
 
-        if now >= next_probe {
-            next_probe = now + GAME_PROBE_INTERVAL;
-            match AcEvoShm::open() {
-                Ok(_) => probe_failures = 0,
-                Err(ShmError::NotRunning) => {
-                    probe_failures += 1;
-                    if probe_failures >= GAME_PROBE_FAILURES {
-                        game_gone = true;
-                        break;
-                    }
-                }
-                Err(error) => {
-                    return Err(error).context("probing the AC EVO shared memory");
-                }
-            }
+        if stall.is_stalled(now, RECORD_STALL_LIMIT) {
+            game_gone = true;
+            break;
         }
 
         let physics = shm.physics();
         if physics_stats.last != Some(physics.packet_id) {
+            stall.progress(now);
             physics_stats.observe(physics.packet_id);
             writer
                 .write_physics(&physics, nanos_since(record_start))
@@ -1017,22 +1044,12 @@ fn cmd_record(file: &Path, duration_secs: Option<f64>, layout: GraphicsLayout) -
 
         let graphics_id = shm.graphics().packet_id();
         if graphics_stats.last != Some(graphics_id) {
+            stall.progress(now);
             graphics_stats.observe(graphics_id);
-            let ns_since_start = nanos_since(record_start);
-            match layout {
-                GraphicsLayout::Natural => {
-                    let graphics = shm.graphics_natural();
-                    writer
-                        .write_graphics(&graphics, ns_since_start)
-                        .context("writing a natural graphics record")?;
-                }
-                GraphicsLayout::Packed4 => {
-                    let graphics = shm.graphics_packed4();
-                    writer
-                        .write_page(RECORD_TYPE_GRAPHICS, ns_since_start, &graphics)
-                        .context("writing a packed(4) graphics record")?;
-                }
-            }
+            let copied = shm.graphics().read_bytes_into_consistent(&mut graphics_bytes);
+            writer
+                .write_graphics(&graphics_bytes[..copied], nanos_since(record_start))
+                .context("writing a graphics record")?;
             graphics_stats.written += 1;
         }
 
@@ -1049,8 +1066,10 @@ fn cmd_record(file: &Path, duration_secs: Option<f64>, layout: GraphicsLayout) -
 
     println!("gravação encerrada: {}", file.display());
     if game_gone {
-        println!("{NOT_RUNNING_MSG}");
-        println!("  gravação encerrada porque o jogo saiu da sessão.");
+        println!(
+            "  gravação encerrada: nenhum pacote novo há {} s (jogo fechado, fora de sessão ou pausado).",
+            RECORD_STALL_LIMIT.as_secs()
+        );
     }
     println!("  duração ..... {seconds:.1} s ({records} registros)");
     println!(
@@ -1099,6 +1118,25 @@ mod tests {
         assert!(!rpm_matches(7500, 7000));
         assert!(rpm_matches(0, 0));
         assert!(!rpm_matches(500, 0));
+    }
+
+    #[test]
+    fn stall_monitor_tracks_the_last_progress() {
+        let start = Instant::now();
+        let mut stall = StallMonitor::new(start);
+        assert!(!stall.is_stalled(start + Duration::from_secs(29), RECORD_STALL_LIMIT));
+        assert!(stall.is_stalled(start + Duration::from_secs(30), RECORD_STALL_LIMIT));
+
+        stall.progress(start + Duration::from_secs(25));
+        assert_eq!(
+            stall.stalled_for(start + Duration::from_secs(27)),
+            Duration::from_secs(2)
+        );
+        assert!(!stall.is_stalled(start + Duration::from_secs(54), RECORD_STALL_LIMIT));
+        assert!(stall.is_stalled(start + Duration::from_secs(55), RECORD_STALL_LIMIT));
+
+        // A clock reading earlier than the last progress never underflows.
+        assert_eq!(stall.stalled_for(start), Duration::ZERO);
     }
 
     #[test]

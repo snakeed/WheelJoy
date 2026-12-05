@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Memory::{
     FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery,
 };
 
-use super::raw::{GraphicsPageNatural, GraphicsPagePacked4, HasPacketId, PhysicsPage, StaticPage};
+use super::raw::{GraphicsPageNatural, GraphicsPagePacked4, HasPacketId, PhysicsPage, RawPage, StaticPage};
 
 /// Names of the three mappings published by the game.
 pub const PHYSICS_MAPPING: &str = "Local\\acevo_pmf_physics";
@@ -51,11 +51,20 @@ pub enum ShmError {
 
 /// A read-only view of one memory-mapped page-file region.
 ///
-/// `T` is the expected structure and must be `Copy` (a plain-old-data mirror): [`Self::read`]
-/// copies it out of the mapping with `read_unaligned`, which would be undefined behaviour for a
-/// type with drop glue such as `String`. `T` should be `u8` when the region hosts several layouts
-/// (see [`GraphicsPage`]).
-pub struct ShmPage<T: Copy> {
+/// `T` is the expected structure and must implement the sealed [`RawPage`] trait (a plain-old-data
+/// mirror for which every bit pattern is valid): [`Self::read`] bit-copies it out of the game's
+/// memory. `T` is `u8` when the region hosts several layouts (see [`GraphicsPage`]).
+///
+/// Types that are not raw pages are rejected at compile time:
+///
+/// ```compile_fail,E0277
+/// let _ = wheeljoy_telemetry::acevo::shm::ShmPage::<bool>::open("wheeljoy_doctest");
+/// ```
+///
+/// ```no_run
+/// let _ = wheeljoy_telemetry::acevo::shm::ShmPage::<u8>::open("wheeljoy_doctest");
+/// ```
+pub struct ShmPage<T: RawPage> {
     /// Mapping handle returned by `OpenFileMappingW`.
     handle: HANDLE,
     /// Base address of the mapped view, valid until `Drop`.
@@ -66,7 +75,7 @@ pub struct ShmPage<T: Copy> {
     _layout: PhantomData<T>,
 }
 
-impl<T: Copy> ShmPage<T> {
+impl<T: RawPage> ShmPage<T> {
     /// Opens `name` and verifies that the region is at least `size_of::<T>()` bytes.
     ///
     /// Returns [`ShmError::NotRunning`] when the mapping does not exist.
@@ -168,20 +177,31 @@ impl<T: Copy> ShmPage<T> {
     /// Copies the region into a `T`, without any consistency check.
     ///
     /// The region is guaranteed to hold at least `size_of::<T>()` bytes by [`Self::open`]. The
-    /// copy is unaligned because a packed layout may not be aligned for `T`. `T: Copy` (bounded
-    /// on the struct) keeps this sound: only plain-old-data mirrors can be mapped, so the read
-    /// never duplicates a value with drop glue.
+    /// copy is unaligned because a packed layout may not be aligned for `T`.
     pub fn read(&self) -> T {
         // SAFETY: `open` verified that the region is at least `size_of::<T>()` bytes, so the read
-        // stays inside the view. `read_unaligned` imposes no alignment requirement, and the
-        // `T: Copy` bound means `T` is a plain-old-data mirror (the raw page structs are). Only a
-        // bitwise copy is made: the source is read, never written, and no destructor can run on
-        // the duplicated value.
+        // stays inside the view. `read_unaligned` imposes no alignment requirement, and
+        // `T: RawPage` guarantees that any bit pattern is a valid `T`. The source is only read.
         unsafe { core::ptr::read_unaligned(self.base.as_ptr().cast::<T>()) }
+    }
+
+    /// Copies the first `min(out.len(), self.len())` bytes of the mapping into `out`, returning
+    /// how many bytes were copied.
+    ///
+    /// This is how pages **with padding** (`StaticPage`, `GraphicsPageNatural`) are recorded: the
+    /// bytes come straight from the mapped memory, which is always initialised, instead of from
+    /// the byte image of a typed copy, whose padding bytes would be uninitialised.
+    pub fn read_bytes_into(&self, out: &mut [u8]) -> usize {
+        let len = out.len().min(self.view_size);
+        // SAFETY: `len <= view_size`, so the source range lies inside the mapped view, and
+        // `len <= out.len()`, so the destination range lies inside `out`. The mapping is a
+        // separate allocation from `out`, so the ranges cannot overlap. The source is only read.
+        unsafe { core::ptr::copy_nonoverlapping(self.base.as_ptr(), out.as_mut_ptr(), len) };
+        len
     }
 }
 
-impl<T: HasPacketId> ShmPage<T> {
+impl<T: HasPacketId + RawPage> ShmPage<T> {
     /// Copies the region into a `T`, retrying until the `packet_id` is stable.
     ///
     /// This is **best effort**: at most [`CONSISTENT_READ_ATTEMPTS`] copies are made, and the
@@ -214,7 +234,7 @@ impl<T: HasPacketId> ShmPage<T> {
     }
 }
 
-impl<T: Copy> Drop for ShmPage<T> {
+impl<T: RawPage> Drop for ShmPage<T> {
     fn drop(&mut self) {
         // SAFETY: both resources were created by `open_sized` and are released exactly once here.
         // `base` is the same pointer that `UnmapViewOfFile` returned a view for.
@@ -227,7 +247,7 @@ impl<T: Copy> Drop for ShmPage<T> {
     }
 }
 
-impl<T: Copy> core::fmt::Debug for ShmPage<T> {
+impl<T: RawPage> core::fmt::Debug for ShmPage<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ShmPage")
             .field("base", &self.base.as_ptr())
@@ -296,6 +316,21 @@ impl GraphicsPage {
     pub fn packed4_consistent(&self) -> GraphicsPagePacked4 {
         consistent_copy(|| self.packet_id(), || self.packed4())
     }
+
+    /// Copies the page's raw bytes into `out` (see [`ShmPage::read_bytes_into`]) with the same
+    /// best-effort `packet_id` consistency check; returns how many bytes were copied.
+    pub fn read_bytes_into_consistent(&self, out: &mut [u8]) -> usize {
+        let mut copies = 0;
+        loop {
+            let before = self.packet_id();
+            let len = self.page.read_bytes_into(out);
+            let after = self.packet_id();
+            copies += 1;
+            if before == after || copies >= CONSISTENT_READ_ATTEMPTS {
+                return len;
+            }
+        }
+    }
 }
 
 /// Bounded stability loop shared by the two graphics layouts.
@@ -352,6 +387,12 @@ impl AcEvoShm {
     /// Current static page (written once per session, so no consistency check is needed).
     pub fn statics(&self) -> StaticPage {
         self.statics.read()
+    }
+
+    /// Raw bytes of the static page, copied straight from the mapping (see
+    /// [`ShmPage::read_bytes_into`]); returns how many bytes were copied.
+    pub fn statics_bytes_into(&self, out: &mut [u8]) -> usize {
+        self.statics.read_bytes_into(out)
     }
 
     /// Graphics page interpreted with natural C alignment.
