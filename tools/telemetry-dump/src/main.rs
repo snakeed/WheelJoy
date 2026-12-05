@@ -285,6 +285,11 @@ struct LayoutProbe {
     npos: f32,
     gear_int: i16,
     rpm: u16,
+    /// `player_car_id_{a,b}`; both layouts agree on its offset.
+    player_id: [u64; 2],
+    /// Whether `player_id` appears in `car_ids`, the only field whose offset differs between
+    /// the two layouts (natural 3944 vs packed(4) 3940).
+    player_in_car_ids: bool,
 }
 
 impl LayoutProbe {
@@ -299,6 +304,8 @@ impl LayoutProbe {
             npos: graphics.npos(),
             gear_int: graphics.gear_int,
             rpm: graphics.rpm,
+            player_id: [graphics.player_car_id_a, graphics.player_car_id_b],
+            player_in_car_ids: player_in_car_ids(graphics),
         }
     }
 
@@ -312,8 +319,16 @@ impl LayoutProbe {
             npos: graphics.npos(),
             gear_int: graphics.gear_int,
             rpm: graphics.rpm,
+            player_id: [graphics.player_car_id_a, graphics.player_car_id_b],
+            player_in_car_ids: player_in_car_ids(graphics),
         }
     }
+}
+
+/// `true` when the player's car UID is one of the 60 `car_ids` entries (and is non-zero).
+fn player_in_car_ids<G: GraphicsView>(graphics: &G) -> bool {
+    let player = graphics.player_car_id();
+    player != [0, 0] && (0..60).any(|index| graphics.car_id(index) == player)
 }
 
 /// `true` when `bytes` is a C string (cut at the first NUL) made only of printable ASCII.
@@ -342,7 +357,7 @@ fn rpm_matches(graphics_rpm: u16, physics_rpm: i32) -> bool {
 }
 
 /// The five layout heuristics, in report order.
-fn score_layout(probe: &LayoutProbe, physics: &PhysicsPage) -> [(&'static str, bool); 5] {
+fn score_layout(probe: &LayoutProbe, physics: &PhysicsPage) -> [(&'static str, bool); 6] {
     [
         ("status ∈ 0..=3", (0..=3).contains(&probe.status)),
         (
@@ -358,6 +373,7 @@ fn score_layout(probe: &LayoutProbe, physics: &PhysicsPage) -> [(&'static str, b
         ),
         ("gear_int == gear", i32::from(probe.gear_int) == physics.gear),
         ("rpm ≈ physics.rpms", rpm_matches(probe.rpm, physics.rpms)),
+        ("player id ∈ car_ids", probe.player_in_car_ids),
     ]
 }
 
@@ -410,7 +426,10 @@ fn cmd_layout() -> Result<()> {
     let natural_score = natural_scores.iter().filter(|(_, ok)| *ok).count();
     let packed4_score = packed4_scores.iter().filter(|(_, ok)| *ok).count();
     println!();
-    println!("nota: natural = {natural_score}/5, packed4 = {packed4_score}/5");
+    println!("nota: natural = {natural_score}/6, packed4 = {packed4_score}/6");
+    println!(
+        "obs.: as duas variantes só diferem a partir de `car_ids` (offset 3944 vs 3940); os 5 primeiros          testes validam a transcrição dos campos comuns e só o último distingue o empacotamento."
+    );
 
     // A tie, or no heuristic passing on either variant, does not justify picking a layout.
     let recommendation = match natural_score.cmp(&packed4_score) {
@@ -423,7 +442,7 @@ fn cmd_layout() -> Result<()> {
 }
 
 /// One table row per heuristic, in the same order as [`score_layout`].
-fn probe_values(probe: &LayoutProbe) -> [String; 5] {
+fn probe_values(probe: &LayoutProbe) -> [String; 6] {
     [
         probe.status.to_string(),
         format!(
@@ -435,6 +454,7 @@ fn probe_values(probe: &LayoutProbe) -> [String; 5] {
         format!("{:.4}", probe.npos),
         probe.gear_int.to_string(),
         probe.rpm.to_string(),
+        format!("{:x}/{:x}", probe.player_id[0], probe.player_id[1]),
     ]
 }
 
@@ -447,6 +467,11 @@ fn print_probe(probe: &LayoutProbe) {
     println!("  npos .............. {:.4}", probe.npos);
     println!("  gear_int .......... {}", probe.gear_int);
     println!("  rpm ............... {}", probe.rpm);
+    println!(
+        "  player_car_id ..... {:x}/{:x}",
+        probe.player_id[0], probe.player_id[1]
+    );
+    println!("  player em car_ids . {}", probe.player_in_car_ids);
 }
 
 // ---------------------------------------------------------------------------------------------

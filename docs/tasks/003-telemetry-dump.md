@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | `review` |
+| Status | `done` |
 | Agente | |
 | Branch | `agent/003-telemetry-dump` |
 | Depende de | 002 |
@@ -169,5 +169,15 @@ por decisão do usuário, o branch foi criado a partir de `agent/002-telemetry-a
 
 ---
 ## Revisão (preenchida pelo orquestrador)
-**Resultado:**
+**Resultado:** aprovado com fixes (revisão 2026-12-05)
 **Comentários:**
+- Ferramenta completa e bem testada; estimativa de ângulo das rodas correta e invariante ao heading.
+- Fix do orquestrador: o `layout` sempre daria "inconclusivo", porque os 5 testes leem campos com o mesmo offset nas
+  duas variantes. Adicionado o 6º teste `player id ∈ car_ids` (o único que distingue) e uma nota na saída.
+- **Pendente → tarefa 012:**
+  1. `RecordingWriter::write_page<T: Copy>`/`page_bytes` são *safe* e expõem os bytes de qualquer `T`, incluindo
+     **padding não inicializado** (`StaticPage` e `GraphicsPageNatural` têm padding; uma cópia tipada não preserva
+     bytes de padding) → UB. Gravar os bytes crus do mapeamento em vez da imagem de um valor tipado.
+  2. Detecção de "jogo fechado" não funciona: o probe chama `AcEvoShm::open()`, mas o próprio processo mantém
+     handles abertos para os mapeamentos nomeados, então o objeto de kernel continua existindo e o `open` sempre
+     dá certo depois que o jogo fecha. Trocar por detecção de *stall* (`packet_id` parado).

@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | `review` |
+| Status | `done` |
 | Agente | |
 | Branch | `agent/002-telemetry-acevo-raw` |
 | Depende de | 001 |
@@ -155,5 +155,14 @@ remoto); por decisão do usuário o branch foi criado a partir de `agent/001-wor
 
 ---
 ## Revisão (preenchida pelo orquestrador)
-**Resultado:**
+**Resultado:** aprovado com fixes (revisão 2026-12-05)
 **Comentários:**
+- Ordem e tipos dos campos conferidos contra o `wrapper.hpp`/documento oficial; asserções de layout corretas.
+- **Achado importante:** as duas variantes de gráficos só divergem em `car_ids` (offset 3944 natural vs 3940
+  packed(4)) e no tamanho total (4904 vs 4900). Todos os campos que usamos têm o mesmo offset nas duas.
+  Registrado em `docs/acevo_shared_memory_layout.md`.
+- Fixes do orquestrador: `GraphicsView::player_car_id()` (para o teste de layout da 003); o teste
+  `open_fails_cleanly_when_the_game_is_closed` agora se pula com o jogo aberto em vez de falhar.
+- **Pendente → tarefa 012:** `ShmPage<T: Copy>` é API pública *safe* que aceita qualquer `Copy` (ex.: `bool`,
+  `&'static T`) e faz `read_unaligned` da memória do jogo → UB alcançável a partir de código safe. Restringir a um
+  `unsafe trait` selado implementado só pelas páginas raw e `u8`.

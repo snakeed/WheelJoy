@@ -984,6 +984,8 @@ pub trait GraphicsView: Copy {
     ///
     /// Returns `[0, 0]` when `index` is out of bounds for `car_ids` (60 entries).
     fn car_id(&self, index: usize) -> [u64; 2];
+    /// Unique ID of the player's own car (`[player_car_id_a, player_car_id_b]`).
+    fn player_car_id(&self) -> [u64; 2];
 }
 
 impl GraphicsView for GraphicsPageNatural {
@@ -1028,6 +1030,9 @@ impl GraphicsView for GraphicsPageNatural {
             [0, 0]
         }
     }
+    fn player_car_id(&self) -> [u64; 2] {
+        [self.player_car_id_a, self.player_car_id_b]
+    }
 }
 
 impl GraphicsView for GraphicsPagePacked4 {
@@ -1071,6 +1076,9 @@ impl GraphicsView for GraphicsPagePacked4 {
         } else {
             [0, 0]
         }
+    }
+    fn player_car_id(&self) -> [u64; 2] {
+        [self.player_car_id_a, self.player_car_id_b]
     }
 }
 

@@ -386,13 +386,15 @@ mod tests {
     use crate::acevo::raw::GraphicsView;
 
     /// The game is expected to be closed while the suite runs, so opening must fail cleanly with
-    /// `NotRunning` rather than panicking or blocking. Requires the game to be closed.
+    /// `NotRunning` rather than panicking or blocking. Skips itself if the game is open.
     #[test]
     fn open_fails_cleanly_when_the_game_is_closed() {
         match AcEvoShm::open() {
             Err(ShmError::NotRunning) => {}
             Err(other) => panic!("expected NotRunning, got {other:?}"),
-            Ok(_) => panic!("AC EVO appears to be running; close it to run this test"),
+            // The game being open is a legitimate state (the user may be running the live
+            // test): there is nothing to assert then, so skip instead of failing the suite.
+            Ok(_) => eprintln!("AC EVO is running; skipping the closed-game check"),
         }
     }
 

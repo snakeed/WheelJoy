@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Status | `review` |
+| Status | `done` |
 | Agente | wheeljoy-agent (001-workspace-scaffolding) |
 | Branch | `agent/001-workspace-scaffolding` |
 | Depende de | — |
@@ -105,5 +105,7 @@ não tem `with` para versões mais granulares por padrão — está OK como est�
 
 ---
 ## Revisão (preenchida pelo orquestrador)
-**Resultado:**
+**Resultado:** aprovado (revisão 2026-12-05)
 **Comentários:**
+- `check.ps1` rodado localmente pelo orquestrador: passa. Lints, perfis, CI e `.gitattributes` conforme o pedido.
+- Sem ressalvas.

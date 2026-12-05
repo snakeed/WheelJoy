@@ -11,13 +11,15 @@
 
 **Ainda não validado no jogo** — a Fase 0 (`telemetry-dump`) deve confirmar.
 
-### ⚠️ Empacotamento: divergência entre fontes
+### Empacotamento: divergência entre fontes (resolvida para o que usamos)
 O documento oficial **não declara** o empacotamento. dSyncro usa `pack(4)`, kerb usa alinhamento natural.
-- **Physics:** todos os campos têm 4 bytes → layout **idêntico** nos dois casos. Seguro.
-- **Static:** idêntico nos dois casos (sem campos de 8 bytes; `char[]`/`bool` seguidos de int alinham a 4 igual).
-- **Graphics:** contém `uint64_t` → offsets **podem diferir** (alinhamento 8 vs 4). Na Fase 0: implementar a
-  variante natural (`repr(C)`) e a `packed(4)`, e escolher a que produz `status ∈ 0..=3`, `car_model` ASCII legível
-  e `npos ∈ [0,1]`. Registrar aqui o resultado.
+- **Physics** (800 B) e **Static** (208 B): layout **idêntico** nos dois casos.
+- **Graphics:** medido no código (tarefa 002) — as duas variantes têm **os mesmos offsets em todos os campos até
+  `use_single_compound`**; só divergem em `car_ids` (natural **3944** vs packed(4) **3940**) e no tamanho total
+  (**4904** vs **4900**). Offsets úteis: `status` 4, `steering_percent` 92, `steer_degrees` 156, `tyre_lf` 220,
+  `npos` 1244, `car_model` 3086, `assists_state` 3864.
+- ⇒ A ambiguidade **não afeta** nenhum campo que o assist usa. O `telemetry-dump layout` decide o caso de
+  `car_ids` pelo teste "player id ∈ car_ids". Resultado no jogo: _(pendente — preencher após o teste manual)_.
 
 ## Segmentos
 | Nome | Struct | Atualização |
