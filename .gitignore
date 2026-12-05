@@ -1,0 +1,21 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# Third-party reference code (not versioned; see AGENTS.md)
+/_external/
+
+# Telemetry recordings and local data
+/recordings/
+*.wjrec
+
+# Local config / secrets
+.env
+.claude/settings.local.json
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
