@@ -6,5 +6,12 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+wheeljoy-telemetry = { path = "../../crates/telemetry" }
+anyhow.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+ctrlc.workspace = true
+
 [lints]
 workspace = true
