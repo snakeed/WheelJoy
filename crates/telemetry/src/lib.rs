@@ -7,8 +7,9 @@
 //! shared-memory structs and mapping are specified in `docs/tasks/002-*.md`.
 //!
 //! This crate currently carries the raw AC EVO shared-memory mirror (`acevo::raw`), the
-//! `char[N]` decoding helper (`acevo::text`) and the read-only mapping reader
-//! (`acevo::shm`, Windows only). The normalized `VehicleState` and the `TelemetrySource`
-//! trait arrive with a later task.
+//! `char[N]` decoding helper (`acevo::text`), the read-only mapping reader
+//! (`acevo::shm`, Windows only) and the `.wjrec` recording container (`recording`). The
+//! normalized `VehicleState` and the `TelemetrySource` trait arrive with a later task.
 
 pub mod acevo;
+pub mod recording;
